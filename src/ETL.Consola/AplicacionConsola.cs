@@ -16,8 +16,12 @@ public static class AplicacionConsola
             await salida.WriteLineAsync("Valida los seis CSV y genera un resumen; no escribe en SQL Server.");
             await salida.WriteLineAsync("Carga SQL: ETL.Consola --cargar <carpeta-csv> [--reportes <carpeta-local>]");
             await salida.WriteLineAsync("--cargar requiere ETL_SQL_CONNECTION y confirma los datos validos en SQL Server.");
+            await salida.WriteLineAsync("Carga DW: ETL.Consola --cargar-hechos (requiere ETL_SQL_CONNECTION).");
             return 0;
         }
+        if (argumentos is ["--cargar-hechos"])
+            return await ComandoCargaHechos.EjecutarAsync(salida, errores, cancellationToken);
+
         if (argumentos.Length is not (2 or 4) || argumentos[0] is not ("--validar" or "--cargar") ||
             (argumentos.Length == 4 && argumentos[2] != "--reportes"))
         {
