@@ -57,6 +57,10 @@ La etapa de modelado también dispone de una [base analítica independiente](dat
 
 Los scripts de carga y verificación en [database/analitica](database/analitica/README.md#carga-de-las-dimensiones) toman los datos de la base transaccional. En SQL Server se verificaron 907 inserciones en la primera ejecución, cero al repetirla y cero diferencias en las cinco dimensiones. La tabla de hechos quedó vacía.
 
+## Carga de hechos
+
+`--cargar-hechos` ejecuta la carga inicial e incremental de `HechoOpinion`. Los [scripts analíticos](database/analitica/README.md#carga-inicial-e-incremental-de-hechos) preparan la extracción, los procedimientos, la conciliación y la simulación de índices. Se verificaron 406 inserciones iniciales, cero transferencias al repetir y una inserción y una actualización en una prueba controlada que se revirtió.
+
 ## Flujo de trabajo con Git
 
 - `main` mantiene los cambios integrados y verificados.
