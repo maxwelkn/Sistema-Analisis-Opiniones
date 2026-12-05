@@ -1,6 +1,6 @@
 # Base analítica: modelo y carga de dimensiones
 
-`AnalisisOpinionesDW` es independiente de `AnalisisOpinionesClientes`. El modelo contiene cinco dimensiones y una tabla de hechos. La carga de dimensiones toma los datos de la base transaccional.
+`AnalisisOpinionesDW` es independiente de `AnalisisOpinionesClientes`. El modelo contiene cinco dimensiones y una tabla de hechos. Las cargas de dimensiones y hechos toman los datos de la base transaccional.
 
 ## Requisitos y ejecución
 
@@ -27,6 +27,9 @@ Comprobar el código de salida de cada comando antes de continuar; `-b` devuelve
 | `07_pruebas_indicadores.sql` | Comprueba cálculos con datos sintéticos y rollback; requiere una base sin opiniones y claves de prueba libres. |
 | `08_cargar_dimensiones.sql` | Carga de forma transaccional los miembros de las dimensiones y emite un resumen tras confirmar. |
 | `09_verificar_dimensiones.sql` | Concilia los miembros esperados y muestra conteos y muestras de las dimensiones. Solo lectura. |
+| `10_preparar_carga_hechos.sql` | Crea la vista de extracción, el TVP y los procedimientos de hechos. |
+| `11_verificar_hechos.sql` | Concilia hechos, claves foráneas, valores y conteos. Solo lectura. |
+| `12_simular_indice_extraccion.sql` | Compara planes reales y revierte el índice temporal de extracción. |
 
 La creación de la base y sus archivos es independiente de la transacción de tablas. Si falla el segundo archivo, la base puede quedar creada sin tablas: revisar el fallo y repetir los pasos, sin eliminar o recrear automáticamente la base.
 
@@ -157,3 +160,42 @@ El 25 de noviembre de 2026 se comprobaron la primera ejecución, la reejecución
 | DimClasificacion | 0 | 4 | 4 |
 
 La reejecución insertó cero filas. La comparación arrojó cero faltantes o diferencias en las cinco dimensiones y HechoOpinion quedó con cero filas. Una copia local del script con un error inducido después de las inserciones y antes de COMMIT devolvió los conteos iniciales. SQL Server puede consumir valores de IDENTITY incluso si se revierte la transacción. Las cuatro tablas fuente conservaron sus conteos y huellas SHA-256, y el contrato del esquema estrella v1 se verificó después de la carga.
+
+## Carga inicial e incremental de hechos
+
+La consola ejecuta la carga de `HechoOpinion` con `Microsoft.Data.SqlClient` y la variable de proceso `ETL_SQL_CONNECTION`. Ambas bases deben estar en la misma instancia. La conexión debe poder leer el origen, ejecutar los procedimientos del DW y usar el tipo `dbo.LoteHechoOpinion`. Se requiere SQL Server 2022 o posterior para la conciliación con `IS DISTINCT FROM`.
+
+Con la base transaccional poblada y las dimensiones cargadas mediante `08`, ejecutar desde la raíz:
+
+```powershell
+sqlcmd -S 'lpc:.' -E -b -f 65001 -i database/analitica/10_preparar_carga_hechos.sql
+dotnet run --project src/ETL.Consola -c Release -- --cargar-hechos
+sqlcmd -S 'lpc:.' -E -b -f 65001 -i database/analitica/11_verificar_hechos.sql
+```
+
+Si se utiliza una cuenta limitada, conceder lectura en las cuatro tablas transaccionales, `EXECUTE` en los dos procedimientos y permisos `EXECUTE` y `REFERENCES` en el tipo de tabla. Los permisos de la verificación directa y de la simulación de índices pueden asignarse a una cuenta distinta.
+
+`ExtraerCambiosHechoOpinion` valida las claves y resuelve las cinco dimensiones a partir de una vista con JOIN. Una opinión se identifica por canal y código de origen. El cliente realmente ausente y la clasificación pendiente usan 0 en sus respectivas dimensiones. Se mantiene el puntaje NULL de origen. SQL compara los atributos del hecho y devuelve a C# únicamente las filas nuevas o modificadas, junto con el total evaluado. La comparación del texto usa longitud y bytes para distinguir también espacios finales o cambios de mayúsculas.
+
+ETL.DAL empaqueta el resultado en un parámetro de tabla (TVP). `CargarLoteHechoOpinion` actualiza los hechos diferentes mediante `UPDATE` e inserta las claves nuevas mediante `INSERT`. La transacción serializable y un bloqueo de aplicación cubren desde la extracción hasta la confirmación. Si no hay cambios, se omite el envío de un lote. La consola muestra el resultado tras confirmar. Si la confirmación no es verificable, se debe conciliar antes de repetir. Los hechos ya almacenados que pierdan su fila de origen se señalan en la conciliación y se conservan.
+
+### Índices y plan real
+
+| Base | Índice y DDL |
+| --- | --- |
+| AnalisisOpinionesClientes | `PK_Opiniones` es el índice agrupado que se observó en el recorrido. `UX_Opiniones_Origen` garantiza unicidad por `Canal, IdExterno`. Ambos se definen en `database/01_crear_base_datos.sql`. |
+| AnalisisOpinionesDW | `UQ_HechoOpinion_Origen` permite buscar por `CanalOrigen, IdOpinionOrigen`, y `CX_HechoOpinion_Fecha` accede a los atributos almacenados. Ambos se definen en `02_crear_tablas.sql`. La clave primaria del TVP se define en `10_preparar_carga_hechos.sql`. |
+
+Para reproducir la simulación, ejecutar `12_simular_indice_extraccion.sql` en una sesión dedicada de SSMS con permisos de DDL y de SHOWPLAN en ambas bases. El script devuelve los planes de ejecución reales y estadísticas de E/S con y sin un índice de cobertura temporal. Su transacción revierte el índice. Ejecutarlo después de la carga y fuera de otras transacciones. El optimizador usó el índice temporal en la consulta principal, con las mismas 11 lecturas lógicas de Opiniones que al recorrer el índice agrupado. Por eso se conservó el índice vigente. El plan de escritura buscó las filas por `UQ_HechoOpinion_Origen` y recorrió el TVP con sus dos filas de prueba.
+
+Sin marca de cambios en origen, SQL Server examina el historial para compararlo. La reducción verificada corresponde a filas transferidas y escritas en el DW. La simulación usa el conjunto académico y sus lecturas no representan un ensayo de alto volumen.
+
+### Resultados comprobados
+
+| Ejecución | Origen | Transferidas | Insertadas | Actualizadas | Sin cambios |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Inicial | 406 | 406 | 406 | 0 | 0 |
+| Reejecución | 406 | 0 | 0 | 0 | 406 |
+| Incremental controlada | 407 | 2 | 1 | 1 | 405 |
+
+La prueba incremental invocó los mismos procedimientos por separado en una transacción de prueba y revirtió su estado. Se comprobó también la reversión tras un error inducido después de escribir. La verificación final mostró 406 hechos (200 Web, 200 RedSocial, 6 Encuesta), cero faltantes o diferentes, cero hechos sin origen y cinco claves foráneas confiables. Los datos del origen y de las dimensiones conservaron sus huellas SHA-256.
